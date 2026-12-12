@@ -1,0 +1,1510 @@
+# ============================================================
+#  CamPro — Android-камера на Camera2 API, один файл для GitHub
+#  Положи этот файл в репозиторий как:  .github/workflows/campro.yml
+#  Потом: вкладка Actions -> "Build CamPro APK" -> Run workflow
+#  Готовый APK: Releases (последний релиз) или Artifacts внутри запуска
+# ============================================================
+name: Build CamPro APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate Android project
+        run: |
+          mkdir -p "$(dirname 'settings.gradle.kts')"
+          cat > 'settings.gradle.kts' <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "CamPro"
+          include(":app")
+          EOF
+          mkdir -p "$(dirname 'build.gradle.kts')"
+          cat > 'build.gradle.kts' <<'EOF'
+          plugins {
+              id("com.android.application") version "8.3.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.23" apply false
+          }
+          EOF
+          mkdir -p "$(dirname 'gradle.properties')"
+          cat > 'gradle.properties' <<'EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.useAndroidX=false
+          kotlin.code.style=official
+          EOF
+          mkdir -p "$(dirname 'app/build.gradle.kts')"
+          cat > 'app/build.gradle.kts' <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          
+          android {
+              namespace = "com.campro.app"
+              compileSdk = 34
+          
+              defaultConfig {
+                  applicationId = "com.campro.app"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+          
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          EOF
+          mkdir -p "$(dirname 'app/src/main/AndroidManifest.xml')"
+          cat > 'app/src/main/AndroidManifest.xml' <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.CAMERA" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+              <uses-feature android:name="android.hardware.camera" android:required="false" />
+              <application
+                  android:label="CamPro"
+                  android:largeHeap="true"
+                  android:allowBackup="false"
+                  android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="portrait"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          mkdir -p "$(dirname 'app/src/main/java/com/campro/app/MainActivity.kt')"
+          cat > 'app/src/main/java/com/campro/app/MainActivity.kt' <<'EOF'
+          package com.campro.app
+          
+          import android.Manifest
+          import android.annotation.SuppressLint
+          import android.app.Activity
+          import android.content.ContentValues
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.BitmapShader
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.ColorMatrix
+          import android.graphics.ColorMatrixColorFilter
+          import android.graphics.ImageFormat
+          import android.graphics.Matrix
+          import android.graphics.Paint
+          import android.graphics.RadialGradient
+          import android.graphics.Rect
+          import android.graphics.Shader
+          import android.graphics.SurfaceTexture
+          import android.graphics.drawable.GradientDrawable
+          import android.hardware.camera2.CameraCaptureSession
+          import android.hardware.camera2.CameraCharacteristics
+          import android.hardware.camera2.CameraDevice
+          import android.hardware.camera2.CameraManager
+          import android.hardware.camera2.CameraMetadata
+          import android.hardware.camera2.CaptureFailure
+          import android.hardware.camera2.CaptureRequest
+          import android.hardware.camera2.params.MeteringRectangle
+          import android.media.ExifInterface
+          import android.media.ImageReader
+          import android.media.MediaScannerConnection
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.Environment
+          import android.os.Handler
+          import android.os.HandlerThread
+          import android.os.Looper
+          import android.provider.MediaStore
+          import android.util.Size
+          import android.view.Gravity
+          import android.view.KeyEvent
+          import android.view.MotionEvent
+          import android.view.OrientationEventListener
+          import android.view.ScaleGestureDetector
+          import android.view.Surface
+          import android.view.TextureView
+          import android.view.View
+          import android.view.WindowManager
+          import android.widget.FrameLayout
+          import android.widget.HorizontalScrollView
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.SeekBar
+          import android.widget.TextView
+          import android.widget.Toast
+          import java.io.ByteArrayInputStream
+          import java.io.File
+          import java.io.FileOutputStream
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+          import java.util.Random
+          import java.util.concurrent.ConcurrentLinkedQueue
+          import java.util.concurrent.Executors
+          import kotlin.math.abs
+          import kotlin.math.hypot
+          import kotlin.math.ln
+          import kotlin.math.max
+          import kotlin.math.min
+          import kotlin.math.pow
+          import kotlin.math.roundToInt
+          import kotlin.math.sqrt
+          
+          // ---------------------------------------------------------------- данные
+          
+          class Preset(
+              val name: String, val sat: Float, val con: Float, val bri: Float, val temp: Float,
+              val fade: Float, val vig: Float, val grain: Float, val kind: Int
+          )
+          // kind: 0 обычный, 1 сепия, 2 негатив, 3 ночное видение, 4 кросс-процесс, 5 ч/б, 10 iPhone 3GS
+          
+          class Shot(val extra: Float, val preset: Preset, val matrix: FloatArray, val vig: Float, val grain: Float)
+          
+          val PRESETS = listOf(
+              Preset("Оригинал", 1f, 1f, 0f, 0f, 0f, 0f, 0f, 0),
+              Preset("iPhone 3GS", 0.88f, 0.90f, 4f, 0.06f, 16f, 0.40f, 0.11f, 10),
+              Preset("Ретро 70-х", 0.80f, 0.95f, 4f, 0.22f, 24f, 0.35f, 0.12f, 0),
+              Preset("Плёнка", 1.10f, 1.12f, 0f, 0.10f, 8f, 0.28f, 0.16f, 0),
+              Preset("Polaroid", 0.90f, 0.90f, 10f, 0.12f, 28f, 0.32f, 0.10f, 0),
+              Preset("Выцветший", 0.70f, 0.85f, 8f, 0f, 40f, 0.10f, 0.06f, 0),
+              Preset("Сепия", 1f, 1.05f, 0f, 0f, 6f, 0.30f, 0.08f, 1),
+              Preset("Ч/Б", 1f, 1.05f, 0f, 0f, 0f, 0f, 0.05f, 5),
+              Preset("Нуар", 1f, 1.50f, -10f, 0f, 0f, 0.50f, 0.15f, 5),
+              Preset("Кросс-процесс", 1.10f, 1.10f, 0f, 0f, 0f, 0.20f, 0.08f, 4),
+              Preset("Вивид", 1.50f, 1.15f, 0f, 0.03f, 0f, 0.10f, 0f, 0),
+              Preset("Драма", 0.80f, 1.40f, -6f, -0.04f, 0f, 0.40f, 0.06f, 0),
+              Preset("Закат", 1.25f, 1.05f, 0f, 0.28f, 0f, 0.15f, 0f, 0),
+              Preset("Холодный", 1f, 1.05f, 0f, -0.25f, 0f, 0.10f, 0f, 0),
+              Preset("Видеокассета", 1.30f, 0.90f, 6f, -0.06f, 14f, 0.22f, 0.28f, 0),
+              Preset("Ночное видение", 1f, 1.20f, 0f, 0f, 0f, 0.50f, 0.22f, 3),
+              Preset("Негатив", 1f, 1f, 0f, 0f, 0f, 0f, 0f, 2)
+          )
+          
+          fun makeNoise(): Bitmap {
+              val n = 256
+              val px = IntArray(n * n)
+              val r = Random(7)
+              for (i in px.indices) {
+                  val v = if (r.nextBoolean()) 255 else 0
+                  px[i] = Color.argb(r.nextInt(256), v, v, v)
+              }
+              return Bitmap.createBitmap(px, n, n, Bitmap.Config.ARGB_8888)
+          }
+          
+          fun drawFx(c: Canvas, w: Int, h: Int, vig: Float, grain: Float, noise: Bitmap) {
+              if (vig > 0.01f) {
+                  val p = Paint()
+                  val r = hypot(w.toFloat(), h.toFloat()) / 2f
+                  p.shader = RadialGradient(
+                      w / 2f, h / 2f, r,
+                      intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.argb((min(1f, vig) * 230).toInt(), 0, 0, 0)),
+                      floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+                  )
+                  c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+              }
+              if (grain > 0.01f) {
+                  val p = Paint()
+                  val sh = BitmapShader(noise, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+                  val s = max(1f, max(w, h) / 1000f)
+                  val m = Matrix()
+                  m.setScale(s, s)
+                  sh.setLocalMatrix(m)
+                  p.shader = sh
+                  p.alpha = (min(1f, grain) * 255 * 0.7f).toInt()
+                  c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+              }
+          }
+          
+          // ---------------------------------------------------------------- оверлей (сетка, виньетка, зерно, фокус, таймер)
+          
+          class Overlay(ctx: Context, private val noise: Bitmap) : View(ctx) {
+              var grid = false
+              var vig = 0f
+              var grain = 0f
+              var count = 0
+              var flashT = 0L
+              private var fx = 0f
+              private var fy = 0f
+              private var fT = 0L
+              private val lp = Paint().apply { color = 0x88FFFFFF.toInt(); strokeWidth = 2f }
+              private val fp = Paint().apply { color = 0xFFFFC107.toInt(); style = Paint.Style.STROKE; strokeWidth = 4f; isAntiAlias = true }
+              private val tp = Paint().apply {
+                  color = Color.WHITE; textSize = 220f; textAlign = Paint.Align.CENTER; isAntiAlias = true
+                  setShadowLayer(8f, 0f, 0f, Color.BLACK)
+              }
+          
+              fun showFocus(x: Float, y: Float) {
+                  fx = x; fy = y; fT = System.currentTimeMillis(); invalidate()
+              }
+          
+              override fun onDraw(canvas: Canvas) {
+                  val w = width
+                  val h = height
+                  drawFx(canvas, w, h, vig, grain, noise)
+                  if (grid) {
+                      for (i in 1..2) {
+                          canvas.drawLine(w * i / 3f, 0f, w * i / 3f, h.toFloat(), lp)
+                          canvas.drawLine(0f, h * i / 3f, w.toFloat(), h * i / 3f, lp)
+                      }
+                  }
+                  val age = System.currentTimeMillis() - fT
+                  if (age < 1200) {
+                      val r = 70f - 30f * min(1f, age / 250f)
+                      fp.alpha = (255 * (1 - age / 1200f)).toInt()
+                      canvas.drawCircle(fx, fy, r, fp)
+                      postInvalidateDelayed(30L)
+                  }
+                  if (count > 0) canvas.drawText(count.toString(), w / 2f, h / 2f + 70f, tp)
+                  val fa = System.currentTimeMillis() - flashT
+                  if (fa < 150) {
+                      canvas.drawColor(Color.argb((200 * (1 - fa / 150f)).toInt(), 255, 255, 255))
+                      postInvalidateDelayed(20L)
+                  }
+              }
+          }
+          
+          // ---------------------------------------------------------------- активити
+          
+          class MainActivity : Activity() {
+          
+              private val MAXZ = 100f
+              private val ui = Handler(Looper.getMainLooper())
+          
+              // UI
+              private lateinit var tv: TextureView
+              private lateinit var overlay: Overlay
+              private lateinit var container: FrameLayout
+              private lateinit var panel: LinearLayout
+              private lateinit var topBar: LinearLayout
+              private lateinit var tabsRow: LinearLayout
+              private lateinit var zoomText: TextView
+              private lateinit var zoomSeek: SeekBar
+              private lateinit var thumb: ImageView
+              private lateinit var noise: Bitmap
+              private val tabNames = listOf("Фокус", "Экспоз.", "Режимы", "Фильтры", "Цвет", "Инфо")
+              private var tab = 0
+              private var filterScroll = 0
+          
+              // камера
+              private lateinit var cm: CameraManager
+              private var camIds: List<String> = emptyList()
+              private var camIdx = 0
+              private var device: CameraDevice? = null
+              private var session: CameraCaptureSession? = null
+              private var chars: CameraCharacteristics? = null
+              private var reader: ImageReader? = null
+              private var previewBuilder: CaptureRequest.Builder? = null
+              private var bgThread: HandlerThread? = null
+              private var bg: Handler? = null
+              private var opening = false
+              private var previewSize = Size(1280, 960)
+              private var captureSize = Size(4000, 3000)
+              private val shots = ConcurrentLinkedQueue<Shot>()
+              private val worker = Executors.newSingleThreadExecutor()
+              private var oriL: OrientationEventListener? = null
+              private var devOri = 0
+              @Volatile private var lastUri: Uri? = null
+          
+              // возможности камеры
+              private var manualOk = false
+              private var isoLo = 100
+              private var isoHi = 100
+              private var expLo = 1_000_000L
+              private var expHi = 1_000_000L
+              private var evLo = 0
+              private var evHi = 0
+              private var evStep = 1f
+              private var minFocus = 0f
+              private var afList: List<Int> = emptyList()
+              private var awbList: List<Int> = emptyList()
+              private var sceneList: List<Int> = emptyList()
+              private var oisOk = false
+              private var flashOk = false
+              private var aeLockOk = false
+              private var awbLockOk = false
+              private var nrHq = false
+              private var edgeHq = false
+              private var maxAfRegions = 0
+              private var maxAeRegions = 0
+              private var hwMaxZoom = 1f
+          
+              // настройки
+              private var zoom = 1f
+              private var manualExp = false
+              private var iso = 200
+              private var expNs = 10_000_000L
+              private var evIdx = 0
+              private var awb = CameraMetadata.CONTROL_AWB_MODE_AUTO
+              private var lock = false
+              private var afMode = CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+              private var focusDiv = 0
+              private var focusRegion: MeteringRectangle? = null
+              private var flash = 0 // 0 выкл, 1 авто, 2 вкл, 3 фонарь
+              private var scene: Int? = null
+              private var ois = true
+              private var grid = false
+              private var timerSec = 0
+              private var burst = 1
+              private var counting = false
+              private var presetIdx = 0
+              private var adjSat = 1f
+              private var adjCon = 1f
+              private var adjBri = 0f
+              private var adjTemp = 0f
+              private var adjFade = 0f
+              private var adjVig = 0f
+              private var adjGrain = 0f
+          
+              // ------------------------------------------------------------ жизненный цикл
+          
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+                  noise = makeNoise()
+                  camIds = try {
+                      cm.cameraIdList.filter { isUsable(it) }.sortedBy {
+                          if (cm.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_BACK) 0 else 1
+                      }
+                  } catch (e: Exception) {
+                      emptyList()
+                  }
+                  buildUi()
+                  oriL = object : OrientationEventListener(this) {
+                      override fun onOrientationChanged(o: Int) {
+                          if (o != OrientationEventListener.ORIENTATION_UNKNOWN) devOri = ((o + 45) / 90 * 90) % 360
+                      }
+                  }
+              }
+          
+              override fun onResume() {
+                  super.onResume()
+                  startBg()
+                  oriL?.enable()
+                  if (!hasPerms()) requestPerms() else openIfReady()
+              }
+          
+              override fun onPause() {
+                  closeCamera()
+                  stopBg()
+                  oriL?.disable()
+                  super.onPause()
+              }
+          
+              override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+                  if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openIfReady()
+                  else toast("Нужно разрешение на камеру")
+              }
+          
+              override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+                  if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                      if (event?.repeatCount == 0) takePhoto()
+                      return true
+                  }
+                  return super.onKeyDown(keyCode, event)
+              }
+          
+              private fun hasPerms(): Boolean {
+                  if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return false
+                  return true
+              }
+          
+              private fun requestPerms() {
+                  if (Build.VERSION.SDK_INT < 29) {
+                      requestPermissions(arrayOf(Manifest.permission.CAMERA, Manifest.permission.WRITE_EXTERNAL_STORAGE), 1)
+                  } else {
+                      requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
+                  }
+              }
+          
+              private fun startBg() {
+                  if (bgThread != null) return
+                  val t = HandlerThread("cam")
+                  t.start()
+                  bgThread = t
+                  bg = Handler(t.looper)
+              }
+          
+              private fun stopBg() {
+                  bgThread?.quitSafely()
+                  bgThread = null
+                  bg = null
+              }
+          
+              private fun toast(s: String) {
+                  runOnUiThread { Toast.makeText(this, s, Toast.LENGTH_SHORT).show() }
+              }
+          
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+          
+              // ------------------------------------------------------------ интерфейс
+          
+              private fun chip(text: String, sel: Boolean, onClick: () -> Unit): TextView {
+                  val t = TextView(this)
+                  t.text = text
+                  t.setTextColor(if (sel) Color.BLACK else Color.WHITE)
+                  t.textSize = 13f
+                  t.gravity = Gravity.CENTER
+                  t.setPadding(dp(12), dp(7), dp(12), dp(7))
+                  val g = GradientDrawable()
+                  g.cornerRadius = dp(16).toFloat()
+                  g.setColor(if (sel) 0xFFFFC107.toInt() else 0xFF333333.toInt())
+                  t.background = g
+                  val lp = LinearLayout.LayoutParams(-2, -2)
+                  lp.setMargins(dp(3), dp(3), dp(3), dp(3))
+                  t.layoutParams = lp
+                  t.setOnClickListener { onClick() }
+                  return t
+              }
+          
+              private fun chipRow(items: List<Pair<String, Boolean>>, onPick: (Int) -> Unit): HorizontalScrollView {
+                  val hs = HorizontalScrollView(this)
+                  hs.isHorizontalScrollBarEnabled = false
+                  val row = LinearLayout(this)
+                  row.orientation = LinearLayout.HORIZONTAL
+                  items.forEachIndexed { i, p -> row.addView(chip(p.first, p.second) { onPick(i) }) }
+                  hs.addView(row)
+                  return hs
+              }
+          
+              private fun note(s: String): TextView {
+                  val t = TextView(this)
+                  t.text = s
+                  t.setTextColor(0xFFBBBBBB.toInt())
+                  t.textSize = 12f
+                  t.setPadding(dp(10), dp(4), dp(10), dp(4))
+                  return t
+              }
+          
+              private fun slider(label: String, lo: Int, hi: Int, cur: Int, fmt: (Int) -> String, onChange: (Int) -> Unit): View {
+                  val box = LinearLayout(this)
+                  box.orientation = LinearLayout.HORIZONTAL
+                  box.gravity = Gravity.CENTER_VERTICAL
+                  val l = TextView(this)
+                  l.text = label
+                  l.setTextColor(Color.WHITE)
+                  l.textSize = 13f
+                  l.setPadding(dp(8), 0, 0, 0)
+                  val sb = SeekBar(this)
+                  sb.max = hi - lo
+                  sb.progress = (cur - lo).coerceIn(0, hi - lo)
+                  val v = TextView(this)
+                  v.text = fmt(cur)
+                  v.setTextColor(0xFFFFC107.toInt())
+                  v.textSize = 12f
+                  v.gravity = Gravity.END
+                  v.setPadding(0, 0, dp(8), 0)
+                  sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                          val x = p + lo
+                          v.text = fmt(x)
+                          if (fromUser) onChange(x)
+                      }
+                      override fun onStartTrackingTouch(s: SeekBar?) {}
+                      override fun onStopTrackingTouch(s: SeekBar?) {}
+                  })
+                  box.addView(l, LinearLayout.LayoutParams(dp(86), -2))
+                  box.addView(sb, LinearLayout.LayoutParams(0, -2, 1f))
+                  box.addView(v, LinearLayout.LayoutParams(dp(78), -2))
+                  return box
+              }
+          
+              @SuppressLint("ClickableViewAccessibility")
+              private fun buildUi() {
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setBackgroundColor(Color.BLACK)
+          
+                  val topScroll = HorizontalScrollView(this)
+                  topScroll.isHorizontalScrollBarEnabled = false
+                  topBar = LinearLayout(this)
+                  topBar.orientation = LinearLayout.HORIZONTAL
+                  topScroll.addView(topBar)
+                  root.addView(topScroll, LinearLayout.LayoutParams(-1, -2))
+          
+                  container = FrameLayout(this)
+                  container.setBackgroundColor(Color.BLACK)
+                  tv = TextureView(this)
+                  container.addView(tv, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+                  overlay = Overlay(this, noise)
+                  container.addView(overlay, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+                  root.addView(container, LinearLayout.LayoutParams(-1, 0, 1f))
+          
+                  zoomText = TextView(this)
+                  zoomText.setTextColor(Color.WHITE)
+                  zoomText.textSize = 13f
+                  zoomText.gravity = Gravity.CENTER
+                  zoomText.text = "×1.0"
+                  root.addView(zoomText, LinearLayout.LayoutParams(-1, -2))
+                  zoomSeek = SeekBar(this)
+                  zoomSeek.max = 1000
+                  zoomSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                          if (fromUser) setZoom(MAXZ.toDouble().pow(p / 1000.0).toFloat(), true)
+                      }
+                      override fun onStartTrackingTouch(s: SeekBar?) {}
+                      override fun onStopTrackingTouch(s: SeekBar?) {}
+                  })
+                  root.addView(zoomSeek, LinearLayout.LayoutParams(-1, -2))
+                  val zl = listOf(1, 2, 5, 10, 30, 60, 100)
+                  root.addView(chipRow(zl.map { "$it×" to false }) { i -> setZoom(zl[i].toFloat(), false) }, LinearLayout.LayoutParams(-1, -2))
+          
+                  val ps = ScrollView(this)
+                  panel = LinearLayout(this)
+                  panel.orientation = LinearLayout.VERTICAL
+                  ps.addView(panel)
+                  root.addView(ps, LinearLayout.LayoutParams(-1, dp(150)))
+          
+                  val tabScroll = HorizontalScrollView(this)
+                  tabScroll.isHorizontalScrollBarEnabled = false
+                  tabsRow = LinearLayout(this)
+                  tabsRow.orientation = LinearLayout.HORIZONTAL
+                  tabScroll.addView(tabsRow)
+                  root.addView(tabScroll, LinearLayout.LayoutParams(-1, -2))
+          
+                  val bottom = LinearLayout(this)
+                  bottom.orientation = LinearLayout.HORIZONTAL
+                  bottom.gravity = Gravity.CENTER_VERTICAL
+                  thumb = ImageView(this)
+                  thumb.scaleType = ImageView.ScaleType.CENTER_CROP
+                  thumb.setBackgroundColor(0xFF222222.toInt())
+                  thumb.setOnClickListener { openLast() }
+                  val c1 = FrameLayout(this)
+                  c1.addView(thumb, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.CENTER))
+                  val shutter = View(this)
+                  val g = GradientDrawable()
+                  g.shape = GradientDrawable.OVAL
+                  g.setColor(Color.WHITE)
+                  g.setStroke(dp(5), 0xFF999999.toInt())
+                  shutter.background = g
+                  shutter.setOnClickListener { takePhoto() }
+                  val c2 = FrameLayout(this)
+                  c2.addView(shutter, FrameLayout.LayoutParams(dp(72), dp(72), Gravity.CENTER))
+                  val c3 = FrameLayout(this)
+                  val lbl = TextView(this)
+                  lbl.text = "PNG\nCamera2"
+                  lbl.setTextColor(0xFFBBBBBB.toInt())
+                  lbl.textSize = 12f
+                  lbl.gravity = Gravity.CENTER
+                  c3.addView(lbl, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+                  bottom.addView(c1, LinearLayout.LayoutParams(0, dp(88), 1f))
+                  bottom.addView(c2, LinearLayout.LayoutParams(0, dp(88), 1f))
+                  bottom.addView(c3, LinearLayout.LayoutParams(0, dp(88), 1f))
+                  root.addView(bottom, LinearLayout.LayoutParams(-1, -2))
+          
+                  setContentView(root)
+          
+                  // жесты: щипок = зум, тап = фокус
+                  var scaled = false
+                  var downX = 0f
+                  var downY = 0f
+                  val sd = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                      override fun onScale(d: ScaleGestureDetector): Boolean {
+                          scaled = true
+                          setZoom(zoom * d.scaleFactor, false)
+                          return true
+                      }
+                  })
+                  container.setOnTouchListener { _, e ->
+                      sd.onTouchEvent(e)
+                      when (e.actionMasked) {
+                          MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; scaled = false }
+                          MotionEvent.ACTION_POINTER_DOWN -> scaled = true
+                          MotionEvent.ACTION_UP -> {
+                              if (!scaled && abs(e.x - downX) < dp(10) && abs(e.y - downY) < dp(10)) tapFocus(e.x, e.y)
+                          }
+                      }
+                      true
+                  }
+          
+                  tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                      override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) { openIfReady() }
+                      override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) {}
+                      override fun onSurfaceTextureDestroyed(s: SurfaceTexture): Boolean = true
+                      override fun onSurfaceTextureUpdated(s: SurfaceTexture) {}
+                  }
+          
+                  buildTabs()
+                  rebuildPanel()
+                  refreshTop()
+                  applyFilterToView()
+              }
+          
+              private fun refreshTop() {
+                  topBar.removeAllViews()
+                  if (flashOk) {
+                      val names = listOf("выкл", "авто", "вкл", "фонарь")
+                      topBar.addView(chip("⚡ " + names[flash], flash > 0) {
+                          flash = (flash + 1) % 4
+                          refreshTop()
+                          updatePreview()
+                      })
+                  }
+                  topBar.addView(chip("▦ сетка", grid) {
+                      grid = !grid
+                      overlay.grid = grid
+                      overlay.invalidate()
+                      refreshTop()
+                  })
+                  topBar.addView(chip("⟳ камера " + (camIdx + 1) + "/" + camIds.size, false) { switchCamera() })
+                  topBar.addView(chip("🔒 AE/AWB", lock) {
+                      lock = !lock
+                      refreshTop()
+                      updatePreview()
+                  })
+              }
+          
+              private fun buildTabs() {
+                  tabsRow.removeAllViews()
+                  tabNames.forEachIndexed { i, n ->
+                      tabsRow.addView(chip(n, i == tab) {
+                          tab = i
+                          buildTabs()
+                          rebuildPanel()
+                      })
+                  }
+              }
+          
+              private fun rebuildPanel() {
+                  panel.removeAllViews()
+                  when (tab) {
+                      0 -> panelFocus()
+                      1 -> panelExposure()
+                      2 -> panelModes()
+                      3 -> panelFilters()
+                      4 -> panelColor()
+                      else -> panel.addView(note(infoText()))
+                  }
+              }
+          
+              private fun panelFocus() {
+                  val labels = mapOf(
+                      CameraMetadata.CONTROL_AF_MODE_AUTO to "Тап-фокус",
+                      CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE to "Авто",
+                      CameraMetadata.CONTROL_AF_MODE_MACRO to "Макро",
+                      CameraMetadata.CONTROL_AF_MODE_OFF to "Ручной"
+                  )
+                  val opts = afList.filter { labels.containsKey(it) && (it != CameraMetadata.CONTROL_AF_MODE_OFF || minFocus > 0f) }
+                  if (opts.isEmpty()) {
+                      panel.addView(note("Фокус не регулируется (фиксированный фокус) или камера ещё не открыта"))
+                      return
+                  }
+                  panel.addView(chipRow(opts.map { labels[it]!! to (it == afMode) }) { i ->
+                      afMode = opts[i]
+                      focusRegion = null
+                      rebuildPanel()
+                      updatePreview()
+                  })
+                  if (afMode == CameraMetadata.CONTROL_AF_MODE_OFF) {
+                      panel.addView(slider("Дистанция", 0, 100, focusDiv, {
+                          if (it == 0) "∞" else String.format(Locale.US, "%.1f дптр", minFocus * it / 100f)
+                      }) {
+                          focusDiv = it
+                          updatePreview()
+                      })
+                      panel.addView(note("0 = бесконечность, 100 = самый ближний фокус"))
+                  } else {
+                      panel.addView(note("Тап по картинке — фокус и замер света в точке"))
+                  }
+              }
+          
+              private fun shutterToNs(p: Int): Long {
+                  if (expHi <= expLo) return expLo
+                  return (expLo * (expHi.toDouble() / expLo).pow(p / 1000.0)).toLong().coerceIn(expLo, expHi)
+              }
+          
+              private fun fmtExp(ns: Long): String =
+                  if (ns >= 400_000_000L) String.format(Locale.US, "%.1f с", ns / 1e9) else "1/" + (1e9 / ns).roundToInt()
+          
+              private fun panelExposure() {
+                  panel.addView(chipRow(listOf("Авто" to !manualExp, "Ручная (ISO/выдержка)" to manualExp)) { i ->
+                      if (i == 1 && !manualOk) {
+                          toast("Эта камера не поддерживает ручную экспозицию")
+                          manualExp = false
+                      } else {
+                          manualExp = (i == 1)
+                      }
+                      rebuildPanel()
+                      updatePreview()
+                  })
+                  if (manualExp) {
+                      panel.addView(slider("ISO", isoLo, isoHi, iso, { "$it" }) {
+                          iso = it
+                          updatePreview()
+                      })
+                      val p0 = if (expHi > expLo) (ln(expNs.toDouble() / expLo) / ln(expHi.toDouble() / expLo) * 1000).toInt() else 0
+                      panel.addView(slider("Выдержка", 0, 1000, p0, { fmtExp(shutterToNs(it)) }) {
+                          expNs = shutterToNs(it)
+                          updatePreview()
+                      })
+                  } else {
+                      panel.addView(slider("Экспокоррекция", evLo, evHi, evIdx, { String.format(Locale.US, "%+.1f EV", it * evStep) }) {
+                          evIdx = it
+                          updatePreview()
+                      })
+                  }
+                  val awbLabels = mapOf(
+                      CameraMetadata.CONTROL_AWB_MODE_AUTO to "БС авто",
+                      CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT to "Лампа",
+                      CameraMetadata.CONTROL_AWB_MODE_FLUORESCENT to "Люмин.",
+                      CameraMetadata.CONTROL_AWB_MODE_WARM_FLUORESCENT to "Тёплая люмин.",
+                      CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT to "Солнце",
+                      CameraMetadata.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT to "Облачно",
+                      CameraMetadata.CONTROL_AWB_MODE_TWILIGHT to "Сумерки",
+                      CameraMetadata.CONTROL_AWB_MODE_SHADE to "Тень"
+                  )
+                  val aw = awbList.filter { awbLabels.containsKey(it) }
+                  if (aw.isNotEmpty()) {
+                      panel.addView(chipRow(aw.map { awbLabels[it]!! to (it == awb) }) { i ->
+                          awb = aw[i]
+                          rebuildPanel()
+                          updatePreview()
+                      })
+                  }
+                  if (!manualOk) panel.addView(note("Ручные ISO/выдержка недоступны: камера не даёт MANUAL_SENSOR"))
+              }
+          
+              private fun panelModes() {
+                  val sceneLabels = mapOf(
+                      CameraMetadata.CONTROL_SCENE_MODE_NIGHT to "Ночь",
+                      CameraMetadata.CONTROL_SCENE_MODE_PORTRAIT to "Портрет",
+                      CameraMetadata.CONTROL_SCENE_MODE_LANDSCAPE to "Пейзаж",
+                      CameraMetadata.CONTROL_SCENE_MODE_ACTION to "Спорт",
+                      CameraMetadata.CONTROL_SCENE_MODE_HDR to "HDR",
+                      CameraMetadata.CONTROL_SCENE_MODE_SUNSET to "Закат",
+                      CameraMetadata.CONTROL_SCENE_MODE_BEACH to "Пляж",
+                      CameraMetadata.CONTROL_SCENE_MODE_SNOW to "Снег",
+                      CameraMetadata.CONTROL_SCENE_MODE_FIREWORKS to "Салют",
+                      CameraMetadata.CONTROL_SCENE_MODE_CANDLELIGHT to "Свечи",
+                      CameraMetadata.CONTROL_SCENE_MODE_PARTY to "Вечеринка",
+                      CameraMetadata.CONTROL_SCENE_MODE_THEATRE to "Театр",
+                      CameraMetadata.CONTROL_SCENE_MODE_STEADYPHOTO to "Стабильное"
+                  )
+                  val sc = sceneList.filter { sceneLabels.containsKey(it) }
+                  val items = listOf("Обычный" to (scene == null)) + sc.map { sceneLabels[it]!! to (scene == it) }
+                  panel.addView(chipRow(items) { i ->
+                      scene = if (i == 0) null else sc[i - 1]
+                      rebuildPanel()
+                      updatePreview()
+                  })
+                  if (sc.isEmpty()) panel.addView(note("Камера не отдаёт аппаратные сцены (ночь/HDR и т.д.)"))
+                  if (oisOk) {
+                      panel.addView(chipRow(listOf("Оптическая стабилизация: " + (if (ois) "вкл" else "выкл") to ois)) {
+                          ois = !ois
+                          rebuildPanel()
+                          updatePreview()
+                      })
+                  }
+                  val tms = listOf(0, 3, 10)
+                  panel.addView(chipRow(tms.map { (if (it == 0) "Таймер выкл" else "Таймер $it с") to (it == timerSec) }) { i ->
+                      timerSec = tms[i]
+                      rebuildPanel()
+                  })
+                  val bs = listOf(1, 3, 5, 10)
+                  panel.addView(chipRow(bs.map { (if (it == 1) "Одиночный" else "Серия $it") to (it == burst) }) { i ->
+                      burst = bs[i]
+                      rebuildPanel()
+                  })
+              }
+          
+              private fun panelFilters() {
+                  var ref: HorizontalScrollView? = null
+                  val row = chipRow(PRESETS.mapIndexed { i, p -> p.name to (i == presetIdx) }) { i ->
+                      filterScroll = ref?.scrollX ?: 0
+                      presetIdx = i
+                      applyFilterToView()
+                      rebuildPanel()
+                  }
+                  ref = row
+                  panel.addView(row)
+                  row.post { row.scrollTo(filterScroll, 0) }
+                  panel.addView(note("Фильтр виден в превью и запекается в PNG. «iPhone 3GS» — тёплый выцветший цвет, мягкость, виньетка, зерно, 3 Мп."))
+              }
+          
+              private fun panelColor() {
+                  panel.addView(slider("Контраст", 50, 200, (adjCon * 100).toInt(), { "$it%" }) { adjCon = it / 100f; applyFilterToView() })
+                  panel.addView(slider("Насыщ.", 0, 200, (adjSat * 100).toInt(), { "$it%" }) { adjSat = it / 100f; applyFilterToView() })
+                  panel.addView(slider("Яркость", -80, 80, adjBri.toInt(), { "$it" }) { adjBri = it.toFloat(); applyFilterToView() })
+                  panel.addView(slider("Тепло", -40, 40, (adjTemp * 100).toInt(), { "$it" }) { adjTemp = it / 100f; applyFilterToView() })
+                  panel.addView(slider("Выцветание", 0, 60, adjFade.toInt(), { "$it" }) { adjFade = it.toFloat(); applyFilterToView() })
+                  panel.addView(slider("Виньетка", 0, 100, (adjVig * 100).toInt(), { "$it%" }) { adjVig = it / 100f; applyFilterToView() })
+                  panel.addView(slider("Зерно", 0, 60, (adjGrain * 100).toInt(), { "$it%" }) { adjGrain = it / 100f; applyFilterToView() })
+                  panel.addView(chipRow(listOf("Сбросить цвет" to false)) {
+                      adjSat = 1f; adjCon = 1f; adjBri = 0f; adjTemp = 0f; adjFade = 0f; adjVig = 0f; adjGrain = 0f
+                      applyFilterToView()
+                      rebuildPanel()
+                  })
+              }
+          
+              private fun infoText(): String {
+                  val ch = chars ?: return "Камера не открыта"
+                  val lvl = when (ch.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)) {
+                      CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY -> "LEGACY"
+                      CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "LIMITED"
+                      CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> "FULL"
+                      CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_3 -> "LEVEL_3"
+                      else -> "?"
+                  }
+                  val f = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
+                  return "Camera2 API, уровень: " + lvl +
+                      "\nКамера id " + camIds.getOrNull(camIdx) + ", фокусное " + f + " мм" +
+                      "\nФото: " + captureSize.width + "×" + captureSize.height + ", формат PNG" +
+                      "\nЗум сенсора до ×" + hwMaxZoom + ", дальше программный до ×" + MAXZ.toInt() +
+                      "\nРучная экспозиция: " + (if (manualOk) "да" else "нет") +
+                      "\nISO " + isoLo + "–" + isoHi + ", выдержка " + fmtExp(expLo) + " – " + fmtExp(expHi) +
+                      "\nМин. дистанция фокуса: " + minFocus + " дптр" +
+                      "\nОбласти AF/AE: " + maxAfRegions + "/" + maxAeRegions +
+                      "\nГромкость +/- = затвор"
+              }
+          
+              // ------------------------------------------------------------ цвет и фильтры
+          
+              private fun curPreset(): Preset = PRESETS[presetIdx]
+              private fun curVig(): Float = min(1f, curPreset().vig + adjVig)
+              private fun curGrain(): Float = min(1f, curPreset().grain + adjGrain)
+          
+              private fun buildColorMatrix(p: Preset): ColorMatrix {
+                  val m = ColorMatrix()
+                  if (p.kind == 5 || p.kind == 3) m.setSaturation(0f) else m.setSaturation(p.sat * adjSat)
+                  when (p.kind) {
+                      1 -> m.postConcat(ColorMatrix(floatArrayOf(
+                          0.393f, 0.769f, 0.189f, 0f, 0f,
+                          0.349f, 0.686f, 0.168f, 0f, 0f,
+                          0.272f, 0.534f, 0.131f, 0f, 0f,
+                          0f, 0f, 0f, 1f, 0f)))
+                      2 -> m.postConcat(ColorMatrix(floatArrayOf(
+                          -1f, 0f, 0f, 0f, 255f,
+                          0f, -1f, 0f, 0f, 255f,
+                          0f, 0f, -1f, 0f, 255f,
+                          0f, 0f, 0f, 1f, 0f)))
+                      3 -> m.postConcat(ColorMatrix(floatArrayOf(
+                          0.2f, 0f, 0f, 0f, 0f,
+                          0f, 1.3f, 0f, 0f, 25f,
+                          0f, 0f, 0.2f, 0f, 0f,
+                          0f, 0f, 0f, 1f, 0f)))
+                      4 -> m.postConcat(ColorMatrix(floatArrayOf(
+                          1.25f, 0f, 0f, 0f, -12f,
+                          0f, 1.05f, 0.10f, 0f, 0f,
+                          0.05f, 0f, 0.75f, 0f, 25f,
+                          0f, 0f, 0f, 1f, 0f)))
+                      10 -> m.postConcat(ColorMatrix(floatArrayOf(
+                          1.02f, 0.02f, 0f, 0f, 0f,
+                          0f, 1.00f, 0f, 0f, 2f,
+                          0f, 0.03f, 0.92f, 0f, 0f,
+                          0f, 0f, 0f, 1f, 0f)))
+                  }
+                  val t = p.temp + adjTemp
+                  m.postConcat(ColorMatrix(floatArrayOf(
+                      1f + t, 0f, 0f, 0f, 0f,
+                      0f, 1f, 0f, 0f, 0f,
+                      0f, 0f, 1f - t, 0f, 0f,
+                      0f, 0f, 0f, 1f, 0f)))
+                  val c = p.con * adjCon
+                  val tr = 128f * (1f - c)
+                  m.postConcat(ColorMatrix(floatArrayOf(
+                      c, 0f, 0f, 0f, tr,
+                      0f, c, 0f, 0f, tr,
+                      0f, 0f, c, 0f, tr,
+                      0f, 0f, 0f, 1f, 0f)))
+                  val fade = p.fade + adjFade
+                  val s = 1f - fade / 255f
+                  val add = fade + p.bri + adjBri
+                  m.postConcat(ColorMatrix(floatArrayOf(
+                      s, 0f, 0f, 0f, add,
+                      0f, s, 0f, 0f, add,
+                      0f, 0f, s, 0f, add,
+                      0f, 0f, 0f, 1f, 0f)))
+                  return m
+              }
+          
+              private fun applyFilterToView() {
+                  val p = Paint()
+                  p.colorFilter = ColorMatrixColorFilter(buildColorMatrix(curPreset()))
+                  tv.setLayerPaint(p)
+                  overlay.vig = curVig()
+                  overlay.grain = curGrain()
+                  overlay.invalidate()
+              }
+          
+              // ------------------------------------------------------------ зум
+          
+              private fun hwZoom(): Float = min(zoom, hwMaxZoom).coerceAtLeast(1f)
+              private fun extraZoom(): Float = max(1f, zoom / hwZoom())
+          
+              private fun cropRegion(ch: CameraCharacteristics): Rect {
+                  val act = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return Rect(0, 0, 1, 1)
+                  val z = hwZoom()
+                  val cw = (act.width() / z).toInt()
+                  val chh = (act.height() / z).toInt()
+                  val l = act.centerX() - cw / 2
+                  val t = act.centerY() - chh / 2
+                  return Rect(l, t, l + cw, t + chh)
+              }
+          
+              private fun setZoom(z: Float, fromSeek: Boolean) {
+                  zoom = z.coerceIn(1f, MAXZ)
+                  if (!fromSeek) zoomSeek.progress = (ln(zoom) / ln(MAXZ) * 1000f).toInt()
+                  applyViewZoom()
+                  updatePreview()
+              }
+          
+              private fun applyViewZoom() {
+                  val ch = chars
+                  val ex = extraZoom()
+                  val front = ch?.get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_FRONT
+                  tv.scaleX = if (front) -ex else ex
+                  tv.scaleY = ex
+                  zoomText.text = String.format(Locale.US, "×%.1f   (сенсор ×%.1f + программно ×%.1f)", zoom, hwZoom(), ex)
+              }
+          
+              // ------------------------------------------------------------ камера
+          
+              private fun isUsable(id: String): Boolean = try {
+                  val c = cm.getCameraCharacteristics(id)
+                  val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+                  val sizes = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.JPEG)
+                  caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE) && sizes != null && sizes.isNotEmpty()
+              } catch (e: Exception) {
+                  false
+              }
+          
+              private fun readCaps(ch: CameraCharacteristics) {
+                  val caps = ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+                  manualOk = caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
+                  val ir = ch.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+                  if (ir != null) { isoLo = ir.lower; isoHi = ir.upper } else manualOk = false
+                  val er = ch.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+                  if (er != null) { expLo = er.lower; expHi = min(er.upper, 2_000_000_000L) } else manualOk = false
+                  val evr = ch.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+                  evLo = evr?.lower ?: 0
+                  evHi = evr?.upper ?: 0
+                  evStep = ch.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 1f
+                  minFocus = ch.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+                  afList = (ch.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)).toList()
+                  awbList = (ch.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES) ?: IntArray(0)).toList()
+                  sceneList = (ch.get(CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES) ?: IntArray(0)).toList()
+                  oisOk = (ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION) ?: IntArray(0))
+                      .contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
+                  flashOk = ch.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                  aeLockOk = ch.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true
+                  awbLockOk = ch.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true
+                  nrHq = (ch.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: IntArray(0))
+                      .contains(CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+                  edgeHq = (ch.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES) ?: IntArray(0))
+                      .contains(CameraMetadata.EDGE_MODE_HIGH_QUALITY)
+                  maxAfRegions = ch.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
+                  maxAeRegions = ch.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
+                  hwMaxZoom = ch.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+          
+                  if (!afList.contains(afMode)) afMode = afList.firstOrNull() ?: CameraMetadata.CONTROL_AF_MODE_OFF
+                  if (!awbList.contains(awb)) awb = awbList.firstOrNull() ?: CameraMetadata.CONTROL_AWB_MODE_AUTO
+                  val sc = scene
+                  if (sc != null && !sceneList.contains(sc)) scene = null
+                  if (isoHi >= isoLo) iso = iso.coerceIn(isoLo, isoHi)
+                  if (expHi >= expLo) expNs = expNs.coerceIn(expLo, expHi)
+                  evIdx = evIdx.coerceIn(evLo, evHi)
+                  if (!manualOk) manualExp = false
+                  if (!flashOk) flash = 0
+              }
+          
+              private fun setupSizes(ch: CameraCharacteristics) {
+                  val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
+                  val jp = (map.getOutputSizes(ImageFormat.JPEG) ?: emptyArray<Size>()).toList()
+                  if (jp.isEmpty()) return
+                  fun area(s: Size): Long = s.width.toLong() * s.height
+                  var pool = jp.filter { area(it) <= 13_000_000L }
+                  if (pool.isEmpty()) pool = listOf(jp.minByOrNull { area(it) }!!)
+                  val r43 = pool.filter { abs(it.width.toFloat() / it.height - 4f / 3f) < 0.02f }
+                  captureSize = (if (r43.isNotEmpty()) r43 else pool).maxByOrNull { area(it) }!!
+                  val ratio = captureSize.width.toFloat() / captureSize.height
+                  val pv = (map.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray<Size>()).toList()
+                  val good = pv.filter { abs(it.width.toFloat() / it.height - ratio) < 0.03f && it.width <= 1920 && it.height <= 1440 }
+                  previewSize = good.maxByOrNull { area(it) }
+                      ?: pv.filter { it.width <= 1920 }.maxByOrNull { area(it) }
+                      ?: pv.firstOrNull()
+                      ?: Size(1280, 720)
+              }
+          
+              private fun openIfReady() {
+                  if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
+                  if (!tv.isAvailable || device != null || opening) return
+                  openCamera()
+              }
+          
+              @SuppressLint("MissingPermission")
+              private fun openCamera() {
+                  val id = camIds.getOrNull(camIdx)
+                  if (id == null) {
+                      toast("Камеры с Camera2 не найдены")
+                      return
+                  }
+                  try {
+                      val ch = cm.getCameraCharacteristics(id)
+                      chars = ch
+                      readCaps(ch)
+                      setupSizes(ch)
+                      val rd = ImageReader.newInstance(captureSize.width, captureSize.height, ImageFormat.JPEG, 3)
+                      rd.setOnImageAvailableListener({ r -> onImage(r) }, bg)
+                      reader = rd
+                      opening = true
+                      cm.openCamera(id, object : CameraDevice.StateCallback() {
+                          override fun onOpened(d: CameraDevice) {
+                              if (bgThread == null) { d.close(); return }
+                              device = d
+                              opening = false
+                              startPreview()
+                          }
+                          override fun onDisconnected(d: CameraDevice) {
+                              d.close(); device = null; opening = false
+                          }
+                          override fun onError(d: CameraDevice, e: Int) {
+                              d.close(); device = null; opening = false
+                              toast("Ошибка камеры: " + e)
+                          }
+                      }, bg)
+                      runOnUiThread {
+                          layoutPreview()
+                          buildTabs()
+                          rebuildPanel()
+                          refreshTop()
+                          applyFilterToView()
+                          applyViewZoom()
+                      }
+                  } catch (e: Exception) {
+                      opening = false
+                      toast("Не удалось открыть камеру: " + e.message)
+                  }
+              }
+          
+              private fun closeCamera() {
+                  try { session?.close() } catch (e: Exception) {}
+                  session = null
+                  try { device?.close() } catch (e: Exception) {}
+                  device = null
+                  try { reader?.close() } catch (e: Exception) {}
+                  reader = null
+                  opening = false
+              }
+          
+              private fun switchCamera() {
+                  if (camIds.size < 2) { toast("Камера одна"); return }
+                  closeCamera()
+                  camIdx = (camIdx + 1) % camIds.size
+                  focusRegion = null
+                  openIfReady()
+              }
+          
+              private fun layoutPreview() {
+                  val ch = chars ?: return
+                  if (container.width == 0 || container.height == 0) {
+                      ui.postDelayed({ layoutPreview() }, 100)
+                      return
+                  }
+                  val so = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+                  val ar = if (so % 180 == 90) previewSize.height.toFloat() / previewSize.width
+                  else previewSize.width.toFloat() / previewSize.height
+                  val cw = container.width
+                  val chh = container.height
+                  val w: Int
+                  val h: Int
+                  if (cw.toFloat() / chh < ar) { w = cw; h = (cw / ar).toInt() } else { h = chh; w = (chh * ar).toInt() }
+                  tv.layoutParams = FrameLayout.LayoutParams(w, h, Gravity.CENTER)
+                  overlay.layoutParams = FrameLayout.LayoutParams(w, h, Gravity.CENTER)
+                  container.requestLayout()
+              }
+          
+              private fun startPreview() {
+                  val d = device ?: return
+                  val rd = reader ?: return
+                  try {
+                      val tex = tv.surfaceTexture ?: return
+                      tex.setDefaultBufferSize(previewSize.width, previewSize.height)
+                      val surf = Surface(tex)
+                      val b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                      b.addTarget(surf)
+                      previewBuilder = b
+                      d.createCaptureSession(listOf(surf, rd.surface), object : CameraCaptureSession.StateCallback() {
+                          override fun onConfigured(s: CameraCaptureSession) {
+                              session = s
+                              updatePreview()
+                          }
+                          override fun onConfigureFailed(s: CameraCaptureSession) {
+                              toast("Не удалось настроить сессию камеры")
+                          }
+                      }, bg)
+                  } catch (e: Exception) {
+                      toast("Превью: " + e.message)
+                  }
+              }
+          
+              private fun updatePreview() {
+                  val b = previewBuilder ?: return
+                  val s = session ?: return
+                  try {
+                      applySettings(b, false)
+                      s.setRepeatingRequest(b.build(), null, bg)
+                  } catch (e: Exception) {
+                  }
+              }
+          
+              private fun jpegOrientation(ch: CameraCharacteristics): Int {
+                  val so = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+                  val front = ch.get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_FRONT
+                  val d = if (front) -devOri else devOri
+                  return (so + d + 360) % 360
+              }
+          
+              private fun applySettings(b: CaptureRequest.Builder, still: Boolean) {
+                  val ch = chars ?: return
+                  b.set(CaptureRequest.SCALER_CROP_REGION, cropRegion(ch))
+                  val sc = scene
+                  if (sc != null) {
+                      b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_USE_SCENE_MODE)
+                      b.set(CaptureRequest.CONTROL_SCENE_MODE, sc)
+                  } else {
+                      b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+                  }
+                  val man = manualExp && manualOk && sc == null
+                  if (man) {
+                      b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+                      b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
+                      b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, expNs)
+                      b.set(CaptureRequest.SENSOR_FRAME_DURATION, max(expNs, 33_333_333L))
+                  } else {
+                      var ae = CameraMetadata.CONTROL_AE_MODE_ON
+                      if (still && flashOk) {
+                          if (flash == 1) ae = CameraMetadata.CONTROL_AE_MODE_ON_AUTO_FLASH
+                          if (flash == 2) ae = CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH
+                      }
+                      b.set(CaptureRequest.CONTROL_AE_MODE, ae)
+                      b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, evIdx)
+                      if (aeLockOk) b.set(CaptureRequest.CONTROL_AE_LOCK, lock)
+                      val fr = focusRegion
+                      if (fr != null && maxAeRegions > 0) b.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(fr))
+                  }
+                  b.set(CaptureRequest.CONTROL_AWB_MODE, awb)
+                  if (awbLockOk) b.set(CaptureRequest.CONTROL_AWB_LOCK, lock)
+                  b.set(CaptureRequest.CONTROL_AF_MODE, afMode)
+                  if (afMode == CameraMetadata.CONTROL_AF_MODE_OFF) {
+                      b.set(CaptureRequest.LENS_FOCUS_DISTANCE, minFocus * focusDiv / 100f)
+                  } else {
+                      val fr = focusRegion
+                      if (fr != null && maxAfRegions > 0) b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(fr))
+                  }
+                  b.set(CaptureRequest.FLASH_MODE, if (flashOk && flash == 3) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF)
+                  if (oisOk) {
+                      b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                          if (ois) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON else CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
+                  }
+                  if (still) {
+                      b.set(CaptureRequest.JPEG_QUALITY, 100.toByte())
+                      b.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation(ch))
+                      if (nrHq) b.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+                      if (edgeHq) b.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
+                  }
+              }
+          
+              // ------------------------------------------------------------ фокус по тапу
+          
+              private fun regionFor(ch: CameraCharacteristics, x: Float, y: Float): MeteringRectangle? {
+                  val act = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return null
+                  if (tv.width == 0 || tv.height == 0) return null
+                  val crop = cropRegion(ch)
+                  val ex = extraZoom()
+                  var u = ((x - tv.left) / tv.width).coerceIn(0f, 1f)
+                  var v = ((y - tv.top) / tv.height).coerceIn(0f, 1f)
+                  u = 0.5f + (u - 0.5f) / ex
+                  v = 0.5f + (v - 0.5f) / ex
+                  val front = ch.get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_FRONT
+                  if (front) u = 1f - u
+                  val so = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+                  val fx: Float
+                  val fy: Float
+                  when (so) {
+                      90 -> { fx = v; fy = 1f - u }
+                      270 -> { fx = 1f - v; fy = u }
+                      180 -> { fx = 1f - u; fy = 1f - v }
+                      else -> { fx = u; fy = v }
+                  }
+                  val cx = crop.left + fx * crop.width()
+                  val cy = crop.top + fy * crop.height()
+                  val half = (min(act.width(), act.height()) * 0.08f).toInt()
+                  val l = (cx.toInt() - half).coerceIn(act.left, act.right - 2 * half)
+                  val t = (cy.toInt() - half).coerceIn(act.top, act.bottom - 2 * half)
+                  return MeteringRectangle(l, t, 2 * half, 2 * half, MeteringRectangle.METERING_WEIGHT_MAX - 1)
+              }
+          
+              private fun tapFocus(x: Float, y: Float) {
+                  val ch = chars ?: return
+                  val b = previewBuilder ?: return
+                  val s = session ?: return
+                  if (afMode == CameraMetadata.CONTROL_AF_MODE_OFF) return
+                  overlay.showFocus(x - overlay.left, y - overlay.top)
+                  if (maxAfRegions <= 0) return
+                  val r = regionFor(ch, x, y) ?: return
+                  focusRegion = r
+                  try {
+                      applySettings(b, false)
+                      b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(r))
+                      b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL)
+                      s.capture(b.build(), null, bg)
+                      b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+                      s.capture(b.build(), null, bg)
+                      b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
+                      s.setRepeatingRequest(b.build(), null, bg)
+                  } catch (e: Exception) {
+                  }
+              }
+          
+              // ------------------------------------------------------------ съёмка
+          
+              private fun takePhoto() {
+                  if (counting) return
+                  if (timerSec > 0) countdown(timerSec) { burstShoot() } else burstShoot()
+              }
+          
+              private fun countdown(n: Int, done: () -> Unit) {
+                  counting = true
+                  var left = n
+                  val r = object : Runnable {
+                      override fun run() {
+                          overlay.count = left
+                          overlay.invalidate()
+                          if (left <= 0) {
+                              overlay.count = 0
+                              overlay.invalidate()
+                              counting = false
+                              done()
+                          } else {
+                              left--
+                              ui.postDelayed(this, 1000)
+                          }
+                      }
+                  }
+                  r.run()
+              }
+          
+              private fun burstShoot() {
+                  var left = burst
+                  val r = object : Runnable {
+                      override fun run() {
+                          shoot()
+                          left--
+                          if (left > 0) ui.postDelayed(this, 1200)
+                      }
+                  }
+                  r.run()
+              }
+          
+              private fun shoot() {
+                  val s = session ?: return
+                  val b = previewBuilder ?: return
+                  if ((flash == 1 || flash == 2) && flashOk && !(manualExp && manualOk)) {
+                      try {
+                          b.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_START)
+                          s.capture(b.build(), null, bg)
+                          b.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CameraMetadata.CONTROL_AE_PRECAPTURE_TRIGGER_IDLE)
+                      } catch (e: Exception) {
+                      }
+                      ui.postDelayed({ doShoot() }, 900)
+                  } else {
+                      doShoot()
+                  }
+              }
+          
+              private fun doShoot() {
+                  val d = device ?: return
+                  val s = session ?: return
+                  val rd = reader ?: return
+                  try {
+                      val p = curPreset()
+                      shots.add(Shot(extraZoom(), p, buildColorMatrix(p).array.copyOf(), curVig(), curGrain()))
+                      val b = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+                      b.addTarget(rd.surface)
+                      applySettings(b, true)
+                      s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
+                          override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                              shots.poll()
+                              toast("Съёмка не удалась")
+                          }
+                      }, bg)
+                      overlay.flashT = System.currentTimeMillis()
+                      overlay.postInvalidate()
+                  } catch (e: Exception) {
+                      toast("Съёмка: " + e.message)
+                  }
+              }
+          
+              private fun onImage(r: ImageReader) {
+                  val img = try { r.acquireNextImage() } catch (e: Exception) { null }
+                  if (img == null) return
+                  val buf = img.planes[0].buffer
+                  val bytes = ByteArray(buf.remaining())
+                  buf.get(bytes)
+                  img.close()
+                  val shot = shots.poll() ?: return
+                  worker.execute { processAndSave(bytes, shot) }
+              }
+          
+              private fun processAndSave(bytes: ByteArray, shot: Shot) {
+                  try {
+                      val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                      if (src == null) { toast("Не удалось декодировать кадр"); return }
+                      var deg = 0
+                      try {
+                          val ex = ExifInterface(ByteArrayInputStream(bytes))
+                          deg = when (ex.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) {
+                              6 -> 90
+                              3 -> 180
+                              8 -> 270
+                              else -> 0
+                          }
+                      } catch (e: Exception) {
+                      }
+                      val sw = src.width
+                      val sh = src.height
+                      val rw = if (deg % 180 == 0) sw else sh
+                      val rh = if (deg % 180 == 0) sh else sw
+                      val cw = rw / shot.extra
+                      val chh = rh / shot.extra
+                      val cx = (rw - cw) / 2f
+                      val cy = (rh - chh) / 2f
+                      var ow = rw
+                      var oh = rh
+                      if (shot.preset.kind == 10) {
+                          val k = sqrt(3_000_000.0 / (rw.toDouble() * rh))
+                          if (k < 1.0) { ow = (rw * k).toInt(); oh = (rh * k).toInt() }
+                      }
+                      val out = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)
+                      val c = Canvas(out)
+                      val m = Matrix()
+                      m.postRotate(deg.toFloat(), sw / 2f, sh / 2f)
+                      m.postTranslate((rw - sw) / 2f, (rh - sh) / 2f)
+                      m.postTranslate(-cx, -cy)
+                      m.postScale(ow / cw, oh / chh)
+                      val p = Paint(Paint.FILTER_BITMAP_FLAG)
+                      p.isFilterBitmap = true
+                      p.colorFilter = ColorMatrixColorFilter(ColorMatrix(shot.matrix))
+                      c.drawBitmap(src, m, p)
+                      src.recycle()
+                      if (shot.preset.kind == 10) {
+                          val small = Bitmap.createScaledBitmap(out, max(1, (ow * 0.62f).toInt()), max(1, (oh * 0.62f).toInt()), true)
+                          val bp = Paint(Paint.FILTER_BITMAP_FLAG)
+                          bp.alpha = 150
+                          c.drawBitmap(small, null, Rect(0, 0, ow, oh), bp)
+                          small.recycle()
+                      }
+                      drawFx(c, ow, oh, shot.vig, shot.grain, noise)
+                      val th = Bitmap.createScaledBitmap(out, 128, max(1, (128f * oh / ow).toInt()), true)
+                      savePng(out)
+                      out.recycle()
+                      ui.post { thumb.setImageBitmap(th) }
+                      toast("Сохранено PNG")
+                  } catch (e: Throwable) {
+                      toast("Ошибка обработки: " + e.message)
+                  }
+              }
+          
+              private fun savePng(bmp: Bitmap) {
+                  val name = "CAM_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()) + ".png"
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      val v = ContentValues()
+                      v.put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                      v.put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                      v.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/CamPro")
+                      v.put(MediaStore.Images.Media.IS_PENDING, 1)
+                      val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v) ?: return
+                      contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                      v.clear()
+                      v.put(MediaStore.Images.Media.IS_PENDING, 0)
+                      contentResolver.update(uri, v, null, null)
+                      lastUri = uri
+                  } else {
+                      val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "CamPro")
+                      dir.mkdirs()
+                      val f = File(dir, name)
+                      FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                      MediaScannerConnection.scanFile(this, arrayOf(f.absolutePath), arrayOf("image/png")) { _, uri -> lastUri = uri }
+                  }
+              }
+          
+              private fun openLast() {
+                  val u = lastUri
+                  if (u == null) { toast("Пока нет снимков"); return }
+                  try {
+                      val i = Intent(Intent.ACTION_VIEW)
+                      i.setDataAndType(u, "image/png")
+                      i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                      startActivity(i)
+                  } catch (e: Exception) {
+                      toast("Не найдена галерея")
+                  }
+              }
+          }
+          EOF
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk CamPro.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CamPro-apk
+          path: CamPro.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: campro-${{ github.run_number }}
+          name: CamPro build ${{ github.run_number }}
+          files: CamPro.apk
